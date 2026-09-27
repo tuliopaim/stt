@@ -23,6 +23,7 @@ without a status indicator.
   status indicator.
 - `runtime.ts` resolves configuration and executables, then runs child
   processes with a predictable locale and `PATH`.
+- `vicinae/` is a Vicinae extension that shows past dictations and timings.
 
 ## Dependencies
 
@@ -100,6 +101,27 @@ Options:
 | `--correct-stdin` | Clean, copy, and paste text read from stdin |
 | `--serve` | Run `parakeet-server` in the foreground |
 
+## History
+
+Each dictation is appended to `history.jsonl` in the state directory: the
+text, the text before cleanup when pi changed it, the recording length, and
+how long each stage took. The file is readable only by you. Set
+`STT_HISTORY=0` to stop writing it.
+
+To browse it in Vicinae:
+
+```bash
+cd vicinae
+npm install
+npm run build
+```
+
+Then run **STT History**. It lists dictations by day, with the wait after
+pressing stop on each one, and an overview of today, the last 7 days, and all
+time: words, speech time, median and p90 waits, transcription speed, and
+whether the warm server is up. `Enter` copies a dictation, `Cmd+Enter` pastes
+it, and `Ctrl+X` deletes it from history.
+
 ## Linux recording
 
 FFmpeg defaults to the PulseAudio-compatible `default` source, which works with
@@ -144,6 +166,7 @@ export STT_AUTO_PASTE=0
 | `STT_AUDIO_DIR` | state directory | Recording directory |
 | `STT_MAX_RECORDING_SECONDS` | `1800` | Recording limit |
 | `STT_KEEP_AUDIO` | `false` | Keep audio after successful delivery |
+| `STT_HISTORY` | `true` | Save transcripts and timings to `history.jsonl` |
 | `STT_PASTE_DELAY_MS` | `150` | Delay before automatic paste |
 
 Former `MACOS_STT_*` names remain accepted. `STT_*` takes precedence.

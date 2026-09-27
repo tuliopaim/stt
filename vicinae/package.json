@@ -1,0 +1,69 @@
+{
+  "name": "stt-history",
+  "title": "STT History",
+  "description": "Past dictations from the STT hotkey, with timings and totals.",
+  "icon": "extension-icon.png",
+  "author": "tulio_paim",
+  "license": "MIT",
+  "platforms": [
+    "macOS",
+    "Linux"
+  ],
+  "commands": [
+    {
+      "name": "stt-history",
+      "title": "STT History",
+      "subtitle": "Dictations",
+      "description": "Search past dictations and see how long each one took",
+      "mode": "view",
+      "keywords": [
+        "stt",
+        "speech",
+        "dictation",
+        "transcript",
+        "parakeet",
+        "voice"
+      ],
+      "preferences": [
+        {
+          "name": "stateDir",
+          "title": "State Directory",
+          "description": "Where toggle.ts writes history.jsonl",
+          "type": "textfield",
+          "default": "~/.local/state/macos-stt",
+          "required": true
+        },
+        {
+          "name": "serverUrl",
+          "title": "Parakeet Server URL",
+          "description": "Checked to show whether the warm server is up",
+          "type": "textfield",
+          "default": "http://127.0.0.1:8911",
+          "required": true
+        },
+        {
+          "name": "typingWpm",
+          "title": "Typing Speed (wpm)",
+          "description": "Used to estimate the time dictation saved you",
+          "type": "textfield",
+          "default": "40",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "dependencies": {
+    "@vicinae/api": "^0.29.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "prettier": "^3.3.3",
+    "typescript": "^5.6.0"
+  },
+  "scripts": {
+    "build": "vici build",
+    "dev": "vici develop",
+    "typecheck": "tsc --noEmit"
+  }
+}
