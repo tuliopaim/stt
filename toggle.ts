@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 import { spawn } from "child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
-import { DesktopIntegration } from "./desktop";
+import { DeliveryResult, DesktopIntegration } from "./desktop";
 import { CHILD_ENV, HOME, findExecutable, findFile, run, setting, splitArgs } from "./runtime";
 
 /**
@@ -17,6 +17,24 @@ type State = {
   audioPath: string;
   startedAt: string;
   logPath?: string;
+};
+
+/** One dictation, appended to history.jsonl for the Vicinae dashboard. Durations are in ms. */
+type HistoryEntry = {
+  at: string;
+  mode: "raw" | "clean";
+  outcome: "pasted" | "copied" | "no-speech" | "failed";
+  recordedMs?: number;
+  stopMs?: number;
+  transcribeMs?: number;
+  backend?: "server" | "cli";
+  cleanupMs?: number;
+  cleanupModel?: string;
+  deliverMs?: number;
+  totalMs?: number;
+  raw?: string;
+  text?: string;
+  audioPath?: string;
 };
 
 const APP_TITLE = "STT";
@@ -37,6 +55,7 @@ const lockPidFile = join(lockDir, "pid");
 const decisionLockDir = join(stateDir, "decision.lock");
 const decisionLockPidFile = join(decisionLockDir, "pid");
 const statusPidFile = join(stateDir, "status.pid");
+const historyFile = join(stateDir, "history.jsonl");
 const audioDir = setting("AUDIO_DIR") || stateDir;
 const desktop = new DesktopIntegration(stateFile, lockDir, statusPidFile);
 
@@ -66,6 +85,7 @@ Environment:
   STT_STATE_DIR        State directory parent (default: XDG_STATE_HOME or ~/.local/state).
   STT_AUDIO_DIR        Recording directory (default: the state directory).
   STT_KEEP_AUDIO       Keep audio after successful delivery when true.
+  STT_HISTORY          Set to 0 to stop saving transcripts and timings to history.jsonl.
   STT_RECORD_CMD       Recorder command template; {audio} is replaced with the WAV path.
   STT_COPY_CMD         Clipboard command. Transcript text is passed on stdin.
   STT_PASTE_CMD        Auto-paste command, or "none" to copy only.
@@ -346,16 +366,31 @@ async function waitForPidExit(pid: number, timeoutMs: number): Promise<boolean> 
 async function stopRecording(state: State, raw = true): Promise<void> {
   const stopStartedAtMs = Date.now();
   const recordingStartedAtMs = Date.parse(state.startedAt);
+  const entry: HistoryEntry = { at: new Date(stopStartedAtMs).toISOString(), mode: raw ? "raw" : "clean", outcome: "failed" };
   removeState();
   await terminateRecorder(state);
   logTiming("stop recorder", stopStartedAtMs);
+  entry.stopMs = Date.now() - stopStartedAtMs;
   if (Number.isFinite(recordingStartedAtMs)) {
+    entry.recordedMs = stopStartedAtMs - recordingStartedAtMs;
     console.error(`[timing] recorded audio: ${formatDuration(Date.now() - recordingStartedAtMs)}`);
   }
   desktop.showStatus();
   notify(APP_TITLE, raw ? "Transcribing recording…" : "Transcribing and cleaning recording…");
   console.error(`Processing audio: ${state.audioPath}${raw ? " (no AI cleanup)" : ""}`);
-  await processAudio(state.audioPath, raw);
+  await processAudio(state.audioPath, raw, entry);
+  entry.totalMs = Date.now() - stopStartedAtMs;
+  if (existsSync(state.audioPath)) entry.audioPath = state.audioPath;
+  appendHistory(entry);
+}
+
+function appendHistory(entry: HistoryEntry): void {
+  if (/^(0|false|no)$/i.test(setting("HISTORY") || "1")) return;
+  try {
+    appendFileSync(historyFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  } catch (error) {
+    console.error(`Failed to write history: ${String(error)}`);
+  }
 }
 
 async function cancelRecording(): Promise<void> {
@@ -466,8 +501,12 @@ function transcribeViaCli(audioPath: string): string[] | undefined {
   return text ? [text] : [];
 }
 
-async function transcribe(audioPath: string): Promise<string | undefined> {
-  const segments = (await transcribeViaServer(audioPath)) ?? transcribeViaCli(audioPath);
+async function transcribe(audioPath: string, entry: HistoryEntry): Promise<string | undefined> {
+  const startedAtMs = Date.now();
+  const fromServer = await transcribeViaServer(audioPath);
+  entry.backend = fromServer ? "server" : "cli";
+  const segments = fromServer ?? transcribeViaCli(audioPath);
+  entry.transcribeMs = Date.now() - startedAtMs;
   if (!segments) {
     notify(APP_TITLE, `Transcription failed; audio left at ${audioPath}`);
     return undefined;
@@ -476,6 +515,7 @@ async function transcribe(audioPath: string): Promise<string | undefined> {
   const transcript = segmentsToText(segments);
 
   if (!transcript || /^\[(BLANK_AUDIO|MUSIC|SILENCE)\]$/i.test(transcript)) {
+    entry.outcome = "no-speech";
     notify(APP_TITLE, `No speech detected; audio left at ${audioPath}`);
     const inputHelp = process.platform === "darwin"
       ? 'Try STT_FFMPEG_INPUT=:1 (list devices with: ffmpeg -f avfoundation -list_devices true -i "").'
@@ -530,6 +570,10 @@ function previewText(text: string, maxLength = 1000): string {
   return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}…` : normalized;
 }
 
+function piModel(): string {
+  return setting("PI_MODEL") || "openai-codex/gpt-5.6-luna";
+}
+
 function cleanWithPi(raw: string): string {
   const startedAtMs = Date.now();
   const pi = resolvePiBin();
@@ -539,7 +583,7 @@ function cleanWithPi(raw: string): string {
     return raw;
   }
 
-  const model = setting("PI_MODEL") || "openai-codex/gpt-5.6-luna";
+  const model = piModel();
   const thinking = setting("PI_THINKING") || "off";
   console.error(`[pi] before cleanup: model=${model} thinking=${thinking} chars=${raw.length}`);
   console.error(`[pi] raw transcript: ${previewText(raw)}`);
@@ -557,13 +601,13 @@ function cleanWithPi(raw: string): string {
   return cleaned;
 }
 
-async function copyAndPaste(text: string): Promise<boolean> {
+async function copyAndPaste(text: string): Promise<DeliveryResult> {
   const delivery = await desktop.deliverText(text);
   if (!delivery.copied) {
     notify(APP_TITLE, "Failed to copy transcript to clipboard.");
     if (delivery.error) console.error(delivery.error);
     process.exitCode = 1;
-    return false;
+    return delivery;
   }
 
   if (!delivery.pasted) {
@@ -571,13 +615,13 @@ async function copyAndPaste(text: string): Promise<boolean> {
       ? "Transcript copied. Automatic paste failed; paste manually."
       : "Transcript copied to the clipboard.");
     if (delivery.error) console.error(delivery.error);
-    return true;
+    return delivery;
   }
   notify(APP_TITLE, "Transcript pasted.");
-  return true;
+  return delivery;
 }
 
-async function processAudio(audioPath: string, raw = true): Promise<void> {
+async function processAudio(audioPath: string, raw: boolean, entry: HistoryEntry): Promise<void> {
   const totalStartedAtMs = Date.now();
   if (!existsSync(audioPath)) {
     notify(APP_TITLE, `Audio file not found: ${audioPath}`);
@@ -585,16 +629,27 @@ async function processAudio(audioPath: string, raw = true): Promise<void> {
     return;
   }
 
-  const transcript = await transcribe(audioPath);
+  const transcript = await transcribe(audioPath, entry);
   if (!transcript) {
     process.exitCode = 1;
     return;
   }
+  let finalText = transcript;
+  if (!raw) {
+    const cleanupStartedAtMs = Date.now();
+    finalText = cleanWithPi(transcript);
+    entry.cleanupMs = Date.now() - cleanupStartedAtMs;
+    entry.cleanupModel = piModel();
+  }
+  entry.text = finalText;
+  if (finalText !== transcript) entry.raw = transcript;
 
-  const finalText = raw ? transcript : cleanWithPi(transcript);
-  const delivered = await copyAndPaste(finalText);
+  const deliverStartedAtMs = Date.now();
+  const delivery = await copyAndPaste(finalText);
+  entry.deliverMs = Date.now() - deliverStartedAtMs;
+  if (delivery.copied) entry.outcome = delivery.pasted ? "pasted" : "copied";
 
-  if (delivered && !/^(1|true|yes)$/i.test(setting("KEEP_AUDIO") || "")) {
+  if (delivery.copied && !/^(1|true|yes)$/i.test(setting("KEEP_AUDIO") || "")) {
     rmSync(audioPath, { force: true });
   }
 

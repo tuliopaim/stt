@@ -75,6 +75,13 @@ grep -qx -- '--input' "$STT_TEST_ARGS" || fail "missing parakeet --input"
 grep -qx 'First sentence. Second sentence.' "$TMP/pasted.txt" \
   || fail "unexpected transcript: $(cat "$TMP/pasted.txt")"
 
+# The dictation is saved to history with its timings.
+history="$TMP/state/macos-stt/history.jsonl"
+[ "$(wc -l <"$history")" -eq 1 ] || fail "expected one history entry"
+grep -q '"outcome":"pasted"' "$history" || fail "history entry is not marked pasted: $(cat "$history")"
+grep -q '"text":"First sentence. Second sentence."' "$history" || fail "history entry has no transcript"
+grep -q '"transcribeMs":[0-9]' "$history" || fail "history entry has no transcription time"
+
 # --- state is cleaned up after a stop ---------------------------------------
 [ ! -f "$TMP/state/macos-stt/state.json" ] || fail "stop left state behind"
 
