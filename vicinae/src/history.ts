@@ -130,13 +130,21 @@ export function stats(entries: Entry[]): Stats {
   };
 }
 
-/** The last `count` calendar days, newest first, including days with no dictations. */
-export function lastDays(entries: Entry[], count: number, now = new Date()): { date: string; entries: Entry[] }[] {
+/** Entries grouped by local date, keeping their order. */
+export function groupByDate(entries: Entry[]): Map<string, Entry[]> {
   const byDate = new Map<string, Entry[]>();
   for (const entry of entries) {
     const date = entryDate(entry);
-    byDate.set(date, [...(byDate.get(date) ?? []), entry]);
+    const day = byDate.get(date);
+    if (day) day.push(entry);
+    else byDate.set(date, [entry]);
   }
+  return byDate;
+}
+
+/** The last `count` calendar days, newest first, including days with no dictations. */
+export function lastDays(entries: Entry[], count: number, now = new Date()): { date: string; entries: Entry[] }[] {
+  const byDate = groupByDate(entries);
   return Array.from({ length: count }, (_, index) => {
     const day = new Date(now.getFullYear(), now.getMonth(), now.getDate() - index);
     const date = localDate(day);

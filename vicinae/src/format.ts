@@ -36,6 +36,11 @@ export function span(ms: number): string {
   return `${total}s`;
 }
 
+/** `24× realtime`, `0.4× realtime`. Seconds of speech transcribed per second of work. */
+export function speed(ratio: number): string {
+  return `${ratio < 10 ? ratio.toFixed(1) : Math.round(ratio)}× realtime`;
+}
+
 /** How long the user waits after pressing stop: green feels instant, red feels broken. */
 export function waitColor(ms: number): Color {
   if (ms <= 1500) return Color.Green;

@@ -24,12 +24,14 @@ import {
   shortDate,
   shortDay,
   span,
+  speed,
   timeOfDay,
   waitColor,
 } from "./format";
 import {
   Entry,
   entryDate,
+  groupByDate,
   historyPath,
   lastDays,
   loadHistory,
@@ -125,7 +127,7 @@ function StatsDetail({
           {summary.transcribeMedian !== undefined ? (
             <List.Item.Detail.Metadata.Label
               title="Transcription"
-              text={`${seconds(summary.transcribeMedian)} median${summary.realtime ? ` · ${Math.round(summary.realtime)}× realtime` : ""}`}
+              text={`${seconds(summary.transcribeMedian)} median${summary.realtime ? ` · ${speed(summary.realtime)}` : ""}`}
             />
           ) : null}
           {summary.cleanupMedian !== undefined ? (
@@ -168,10 +170,7 @@ function EntryDetail({ entry }: { entry: Entry }) {
   const before = entry.raw ? `\n\n---\n\n**Before cleanup**\n\n${entry.raw}` : "";
   const words = wordCount(entry.text);
   const pace = words > 0 && entry.recordedMs ? `${Math.round(words / (entry.recordedMs / 60_000))} wpm` : undefined;
-  const realtime =
-    entry.recordedMs && entry.transcribeMs
-      ? `${Math.round(entry.recordedMs / entry.transcribeMs)}× realtime`
-      : undefined;
+  const realtime = entry.recordedMs && entry.transcribeMs ? speed(entry.recordedMs / entry.transcribeMs) : undefined;
 
   return (
     <List.Item.Detail
@@ -243,35 +242,40 @@ export default function Command() {
       primaryAction: { title: "Delete", style: Alert.ActionStyle.Destructive },
     });
     if (!confirmed) return;
-    removeEntry(path, entry.at);
+    try {
+      removeEntry(path, entry.at);
+    } catch (error) {
+      await showToast({ style: Toast.Style.Failure, title: "Could not delete dictation", message: String(error) });
+      return;
+    }
     reload();
     await showToast({ style: Toast.Style.Success, title: "Dictation deleted" });
   }
 
-  const week = lastDays(entries, 7);
-  const weekEntries = week.flatMap((day) => day.entries);
-  const todayEntries = week[0].entries;
-  const allStats = stats(entries);
-  const weekStats = stats(weekEntries);
-  const todayStats = stats(todayEntries);
-  const previousWeekWords = stats(
-    lastDays(entries, 14)
-      .slice(7)
-      .flatMap((day) => day.entries),
-  ).words;
+  // Only depends on the file, so typing in the search bar doesn't recompute it.
+  const { todayEntries, weekEntries, todayStats, weekStats, allStats, previousWeekWords, weekChart } = useMemo(() => {
+    const fortnight = lastDays(entries, 14);
+    const week = fortnight.slice(0, 7);
+    const weekEntries = week.flatMap((day) => day.entries);
+    const todayEntries = week[0].entries;
+    const weekChart = chart(
+      [...week].reverse().map((day) => {
+        const words = stats(day.entries).words;
+        return { label: shortDay(day.date), value: words, text: words > 0 ? plural(words, "word") : "—" };
+      }),
+    );
+    return {
+      todayEntries,
+      weekEntries,
+      todayStats: stats(todayEntries),
+      weekStats: stats(weekEntries),
+      allStats: stats(entries),
+      previousWeekWords: stats(fortnight.slice(7).flatMap((day) => day.entries)).words,
+      weekChart,
+    };
+  }, [entries]);
 
-  const weekChart = chart(
-    [...week].reverse().map((day) => {
-      const words = stats(day.entries).words;
-      return { label: shortDay(day.date), value: words, text: words > 0 ? plural(words, "word") : "—" };
-    }),
-  );
-
-  const byDay = new Map<string, Entry[]>();
-  for (const entry of shown.slice(0, limit)) {
-    const date = entryDate(entry);
-    byDay.set(date, [...(byDay.get(date) ?? []), entry]);
-  }
+  const byDay = groupByDate(shown.slice(0, limit));
 
   const overviewActions = (
     <ActionPanel>
