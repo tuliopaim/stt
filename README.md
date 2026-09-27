@@ -78,9 +78,6 @@ On Linux with systemd:
 ./install-linux.sh
 ```
 
-Both installers remove obsolete Whisper background units left by earlier
-versions.
-
 ## Usage
 
 Run directly or bind the same command through skhd, desktop keyboard settings,

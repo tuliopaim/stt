@@ -48,9 +48,6 @@ append_setting STT_PARAKEET_SERVER_BIN
 append_setting STT_PARAKEET_MODEL
 append_setting STT_PARAKEET_SERVER_URL
 
-# Remove the obsolete Whisper unit left by older installations.
-systemctl --user disable --now stt-whisper-server.service >/dev/null 2>&1 || true
-rm -f "$UNIT_DIR/stt-whisper-server.service" "$UNIT_DIR/stt-whisper-server.env"
 systemctl --user daemon-reload
 systemctl --user enable --now "$UNIT.service"
 echo "Installed $UNIT. Server settings: $ENV_PATH"
