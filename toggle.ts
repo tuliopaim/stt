@@ -31,6 +31,12 @@ type HistoryEntry = {
   stopMs?: number;
   transcribeMs?: number;
   backend?: "hex" | "server" | "cli";
+  /** Transcription model, when the backend can name it (Hex model id or Parakeet gguf). */
+  model?: string;
+  /** Backend startup outside inference: Hex helper create + model prepare. */
+  startupMs?: number;
+  /** Inference itself, excluding startup and delivery. */
+  inferMs?: number;
   cleanupMs?: number;
   cleanupModel?: string;
   deliverMs?: number;
@@ -421,6 +427,9 @@ function openHistory(): Database {
       stop_ms       INTEGER,
       transcribe_ms INTEGER,
       backend       TEXT,
+      model         TEXT,
+      startup_ms    INTEGER,
+      infer_ms      INTEGER,
       cleanup_ms    INTEGER,
       cleanup_model TEXT,
       deliver_ms    INTEGER,
@@ -431,6 +440,12 @@ function openHistory(): Database {
     );
     CREATE INDEX IF NOT EXISTS dictations_at ON dictations (at);
   `);
+  for (const [column, definition] of [["model", "TEXT"], ["startup_ms", "INTEGER"], ["infer_ms", "INTEGER"]] as const) {
+    const info = db.query<{ name: string }>("PRAGMA table_info(dictations)").all();
+    if (!info.some((row) => row.name === column)) {
+      db.exec(`ALTER TABLE dictations ADD COLUMN ${column} ${definition}`);
+    }
+  }
   importLegacyHistory(db);
   return db;
 }
@@ -534,7 +549,7 @@ function hexModel(): string {
  * The SDK's models.list() is avoided: its catalog decoder rejects entries new
  * Hex apps emit.
  */
-async function transcribeViaHex(audioPath: string): Promise<string[]> {
+async function transcribeViaHex(audioPath: string): Promise<BackendResult> {
   const hex = resolveHexBin();
   if (!hex) throw new Error("Hex executable not found");
 
@@ -547,8 +562,8 @@ async function transcribeViaHex(audioPath: string): Promise<string[]> {
 
   const startedAtMs = Date.now();
   const host = await Hex.create({ command: [hex, "service", "--embedded"] });
+  const model = hexModel();
   try {
-    const model = hexModel();
     await host.client.models.prepare(model, {
       onProgress(progress) {
         if (progress.type === "downloading" && progress.downloadedBytes === 0) {
@@ -556,25 +571,44 @@ async function transcribeViaHex(audioPath: string): Promise<string[]> {
         }
       },
     });
+    const startupMs = Date.now() - startedAtMs;
+    const inferStartedAtMs = Date.now();
     const result = await host.client.transcribe({
       audio: { data: new Uint8Array(readFileSync(audioPath)), contentType: "audio/wav" },
       model,
       language: setting("HEX_LANGUAGE"),
       signal: AbortSignal.timeout(Number(setting("HEX_TIMEOUT_MS") || 300_000)),
     });
-    logTiming("hex transcription", startedAtMs);
-    console.error(`[hex] model=${model} ms=${Date.now() - startedAtMs} duration=${result.durationMs}ms chars=${result.transcript.length}`);
-    return result.transcript ? [result.transcript] : [];
+    const inferMs = Date.now() - inferStartedAtMs;
+    logTiming(`hex transcription (${model}: startup ${formatDuration(startupMs)}, infer ${formatDuration(inferMs)})`, startedAtMs);
+    console.error(`[hex] model=${model} ms=${Date.now() - startedAtMs} audio=${result.durationMs}ms chars=${result.transcript.length}`);
+    return {
+      text: result.transcript ? [result.transcript] : [],
+      model,
+      startupMs,
+      inferMs,
+    };
   } finally {
     await host.close();
   }
 }
 
+/** What a transcription backend returns. text is undefined on recoverable
+ * failure (the caller falls back); an empty array means the backend heard
+ * no speech. startupMs/inferMs split half of transcribeMs: startup is
+ * process spawn + model prepare, inference is the recognition itself. */
+type BackendResult = {
+  text?: string[];
+  model?: string;
+  startupMs?: number;
+  inferMs?: number;
+};
+
 /**
  * Parakeet server uses an OpenAI-compatible endpoint and keeps the model
  * resident. It emits punctuation and auto-detects the spoken language.
  */
-async function transcribeViaServer(audioPath: string): Promise<string[] | undefined> {
+async function transcribeViaServer(audioPath: string): Promise<BackendResult | undefined> {
   if (!serverEnabled()) return undefined;
   const startedAtMs = Date.now();
   const url = `${parakeetServerUrl()}/v1/audio/transcriptions`;
@@ -596,7 +630,9 @@ async function transcribeViaServer(audioPath: string): Promise<string[] | undefi
 
     const payload = (await response.json()) as { text?: string };
     logTiming("parakeet transcription (server)", startedAtMs);
-    return payload.text ? [payload.text] : [];
+    return payload.text
+      ? { text: [payload.text], inferMs: Date.now() - startedAtMs }
+      : { text: [], inferMs: Date.now() - startedAtMs };
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     console.error(`[parakeet] ${url} unavailable (${reason}); falling back to parakeet-cli`);
@@ -604,7 +640,7 @@ async function transcribeViaServer(audioPath: string): Promise<string[] | undefi
   }
 }
 
-function transcribeViaCli(audioPath: string): string[] | undefined {
+function transcribeViaCli(audioPath: string): BackendResult | undefined {
   const startedAtMs = Date.now();
   const cli = resolveParakeetBin();
   const model = resolveParakeetModel();
@@ -631,18 +667,29 @@ function transcribeViaCli(audioPath: string): string[] | undefined {
     return undefined;
   }
   const text = result.stdout.trim();
-  return text ? [text] : [];
+  return text
+    ? { text: [text], model: model.split("/").pop(), inferMs: Date.now() - startedAtMs }
+    : { text: [], model: model.split("/").pop(), inferMs: Date.now() - startedAtMs };
 }
 
 async function transcribe(audioPath: string, entry: HistoryEntry, language?: string): Promise<string | undefined> {
   const startedAtMs = Date.now();
-  const fromHex = hexEnabled() ? await transcribeViaHex(audioPath).catch((error) => {
-    console.error(`[hex] ${error instanceof Error ? error.message : String(error)}; falling back to parakeet`);
-    return undefined;
-  }) : undefined;
-  const fromServer = fromHex ? undefined : await transcribeViaServer(audioPath);
-  entry.backend = fromHex ? "hex" : fromServer ? "server" : "cli";
-  const segments = fromHex ?? fromServer ?? transcribeViaCli(audioPath);
+  const hex = hexEnabled()
+    ? await transcribeViaHex(audioPath).catch((error) => {
+        console.error(`[hex] ${error instanceof Error ? error.message : String(error)}; falling back to parakeet`);
+        return undefined;
+      })
+    : undefined;
+  const server = hex ? undefined : await transcribeViaServer(audioPath);
+  const cli = hex || server ? undefined : transcribeViaCli(audioPath);
+  const chosen = hex ?? server ?? cli;
+  entry.backend = hex ? "hex" : server ? "server" : "cli";
+  if (chosen) {
+    if (chosen.model) entry.model = chosen.model;
+    if (chosen.startupMs !== undefined) entry.startupMs = chosen.startupMs;
+    if (chosen.inferMs !== undefined) entry.inferMs = chosen.inferMs;
+  }
+  const segments = chosen?.text;
   entry.transcribeMs = Date.now() - startedAtMs;
   if (!segments) {
     notify(APP_TITLE, `Transcription failed; audio left at ${audioPath}`);
