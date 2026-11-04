@@ -1,6 +1,6 @@
 # AGENTS.md
 
-STT toggle (F9 via skhd, `~/dotfiles/skhd/.skhdrc`): press to record, again to
+STT toggle (F9 via skhd, active config `~/dotfiles/skhd/aerospace.skhdrc`): press to record, again to
 transcribe → copy → paste → history.db. Worktree is `main/` (bare layout).
 
 ## Runtime dependency: Hex
@@ -36,5 +36,6 @@ Commit `toggle.ts`, `compare-models.ts`, `report.ts`, `package.json`,
 
 ## Conventions
 
+- Hotkeys: launchd `com.koekeishiya.skhd.plist` runs `skhd -c aerospace.skhdrc` — that file is authoritative for bindings (F9 raw, `alt - f9` pi-clean). Keep `skhd/.skhdrc` (the `~/.config/skhd/skhdrc` mirror) in sync; edits there alone do nothing. Reload: `killall skhd`.
 - Backends return `BackendResult {text, model, startupMs, inferMs}`; `transcribe()` picks the first defined `text` and records `backend`/`model`/timings in history.db. New timings go in history rows, not just stderr logs.
 - Safe E2E test without a mic: state.json with a live pid + WAV path, then `STT_KEEP_AUDIO=1 STT_AUTO_PASTE=0 STT_COPY_CMD="/usr/bin/tee /tmp/out.txt" bun toggle.ts`; check /tmp/out.txt and the last history row.
