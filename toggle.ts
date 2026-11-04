@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
+import { Database } from "bun:sqlite";
 import { spawn } from "child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "fs";
 import { join } from "path";
 import { DeliveryResult, DesktopIntegration } from "./desktop";
 import { CHILD_ENV, HOME, findExecutable, findFile, run, setting, splitArgs } from "./runtime";
@@ -8,8 +9,10 @@ import { CHILD_ENV, HOME, findExecutable, findFile, run, setting, splitArgs } fr
 /**
  * Cross-platform speech-to-text toggle for desktop hotkeys.
  *
- * Press once to start recording, press again to stop, transcribe with parakeet.cpp,
- * optionally clean/translate with pi, copy to the clipboard, and paste.
+ * Press once to start recording, press again to stop. Transcription prefers the
+ * Hex `@kitlangton/hex` embedded helper (`hex service --embedded`) and falls
+ * back to parakeet-server, then parakeet-cli. The transcript is copied to the
+ * clipboard and pasted; --clean additionally cleans it with pi.
  */
 
 type State = {
@@ -19,7 +22,7 @@ type State = {
   logPath?: string;
 };
 
-/** One dictation, appended to history.jsonl for the Vicinae dashboard. Durations are in ms. */
+/** One dictation, saved to history.db as a row with snake_case columns. Durations are in ms. */
 type HistoryEntry = {
   at: string;
   mode: "raw" | "clean";
@@ -27,7 +30,7 @@ type HistoryEntry = {
   recordedMs?: number;
   stopMs?: number;
   transcribeMs?: number;
-  backend?: "server" | "cli";
+  backend?: "hex" | "server" | "cli";
   cleanupMs?: number;
   cleanupModel?: string;
   deliverMs?: number;
@@ -55,7 +58,7 @@ const lockPidFile = join(lockDir, "pid");
 const decisionLockDir = join(stateDir, "decision.lock");
 const decisionLockPidFile = join(decisionLockDir, "pid");
 const statusPidFile = join(stateDir, "status.pid");
-const historyFile = join(stateDir, "history.jsonl");
+const historyFile = join(stateDir, "history.db");
 const audioDir = setting("AUDIO_DIR") || stateDir;
 const desktop = new DesktopIntegration(stateFile, lockDir, statusPidFile);
 
@@ -78,6 +81,12 @@ Options:
   --serve            Run the configured warm transcription server in the foreground.
 
 Environment:
+  STT_HEX              Set to 0 to skip the Hex backend.
+  STT_HEX_BIN          Hex executable; otherwise /Applications/Hex.app/Contents/MacOS/hex.
+  STT_HEX_MODEL        Hex model id (default: parakeet_v3, multilingual).
+                       Use parakeet_unified_en for English-only dictation.
+  STT_HEX_LANGUAGE     BCP-47 language hint for Hex; empty lets Parakeet detect it.
+  STT_HEX_TIMEOUT_MS   Hex transcription timeout (default: 120000).
   STT_PARAKEET_BIN     parakeet-cli path; otherwise searched on PATH.
   STT_PARAKEET_MODEL   parakeet gguf model path.
   STT_USE_SERVER       Set to 0 to always use the transcription CLI.
@@ -85,7 +94,7 @@ Environment:
   STT_STATE_DIR        State directory parent (default: XDG_STATE_HOME or ~/.local/state).
   STT_AUDIO_DIR        Recording directory (default: the state directory).
   STT_KEEP_AUDIO       Keep audio after successful delivery when true.
-  STT_HISTORY          Set to 0 to stop saving transcripts and timings to history.jsonl.
+  STT_HISTORY          Set to 0 to stop saving transcripts and timings to history.db.
   STT_RECORD_CMD       Recorder command template; {audio} is replaced with the WAV path.
   STT_COPY_CMD         Clipboard command. Transcript text is passed on stdin.
   STT_PASTE_CMD        Auto-paste command, or "none" to copy only.
@@ -381,16 +390,73 @@ async function stopRecording(state: State, raw = true): Promise<void> {
   await processAudio(state.audioPath, raw, entry);
   entry.totalMs = Date.now() - stopStartedAtMs;
   if (existsSync(state.audioPath)) entry.audioPath = state.audioPath;
-  appendHistory(entry);
+  saveHistory(entry);
 }
 
-function appendHistory(entry: HistoryEntry): void {
+function saveHistory(entry: HistoryEntry): void {
   if (/^(0|false|no)$/i.test(setting("HISTORY") || "1")) return;
   try {
-    appendFileSync(historyFile, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    const db = openHistory();
+    insertHistory(db, entry);
+    db.close();
   } catch (error) {
     console.error(`Failed to write history: ${String(error)}`);
   }
+}
+
+function openHistory(): Database {
+  const created = !existsSync(historyFile);
+  const db = new Database(historyFile);
+  // Transcripts are private; SQLite gives its -wal and -shm files the same mode.
+  if (created) chmodSync(historyFile, 0o600);
+  db.exec(`
+    PRAGMA busy_timeout = 2000;
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS dictations (
+      id            INTEGER PRIMARY KEY,
+      at            TEXT NOT NULL,
+      mode          TEXT NOT NULL,
+      outcome       TEXT NOT NULL,
+      recorded_ms   INTEGER,
+      stop_ms       INTEGER,
+      transcribe_ms INTEGER,
+      backend       TEXT,
+      cleanup_ms    INTEGER,
+      cleanup_model TEXT,
+      deliver_ms    INTEGER,
+      total_ms      INTEGER,
+      raw           TEXT,
+      text          TEXT,
+      audio_path    TEXT
+    );
+    CREATE INDEX IF NOT EXISTS dictations_at ON dictations (at);
+  `);
+  importLegacyHistory(db);
+  return db;
+}
+
+/** Moves entries from the history.jsonl that earlier versions wrote. */
+function importLegacyHistory(db: Database): void {
+  const legacyFile = join(stateDir, "history.jsonl");
+  if (!existsSync(legacyFile)) return;
+  const lines = readFileSync(legacyFile, "utf8").split("\n").filter((line) => line.trim());
+  db.transaction(() => {
+    for (const line of lines) {
+      try {
+        insertHistory(db, JSON.parse(line) as HistoryEntry);
+      } catch {
+        // A partial line from an interrupted write.
+      }
+    }
+  })();
+  renameSync(legacyFile, `${legacyFile}.imported`);
+}
+
+function insertHistory(db: Database, entry: HistoryEntry): void {
+  const fields = Object.entries(entry).filter(([, value]) => value !== undefined);
+  const columns = fields.map(([key]) => key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`));
+  db.query(`INSERT INTO dictations (${columns.join(", ")}) VALUES (${columns.map(() => "?").join(", ")})`)
+    .run(...fields.map(([, value]) => value as string | number));
 }
 
 async function cancelRecording(): Promise<void> {
@@ -435,6 +501,73 @@ function parakeetServerUrl(): string {
 
 function serverEnabled(): boolean {
   return !/^(0|false|no)$/i.test(setting("USE_SERVER") || "1");
+}
+
+function hexEnabled(): boolean {
+  return !/^(0|false|no)$/i.test(setting("HEX") || "1");
+}
+
+function resolveHexBin(): string | undefined {
+  return findExecutable([
+    setting("HEX_BIN"),
+    "/Applications/Hex.app/Contents/MacOS/hex",
+    "hex",
+    join(HOME, ".nix-profile/bin/hex"),
+    "/run/current-system/sw/bin/hex",
+    "/opt/homebrew/bin/hex",
+    "/usr/local/bin/hex",
+  ]);
+}
+
+/** Hex model id. Defaults to parakeet_v3: the same multilingual TDT model this
+ * tool used through parakeet.cpp, so Portuguese auto-detects without cleanup. */
+function hexModel(): string {
+  return setting("HEX_MODEL") || "parakeet_v3";
+}
+
+/**
+ * Transcribe with Hex's native helper (`hex service --embedded`, spawned directly;
+ * Hex's desktop app is not needed). Uses the low-level client because the
+ * model-bound transcriber always binds a language, while the low-level
+ * transcribe request lets parakeet_v3 auto-detect, matching parakeet-server.
+ * `models.prepare` handles first-run model download and is fast when installed.
+ * The SDK's models.list() is avoided: its catalog decoder rejects entries new
+ * Hex apps emit.
+ */
+async function transcribeViaHex(audioPath: string): Promise<string[]> {
+  const hex = resolveHexBin();
+  if (!hex) throw new Error("Hex executable not found");
+
+  let Hex: typeof import("@kitlangton/hex");
+  try {
+    Hex = await import("@kitlangton/hex");
+  } catch (error) {
+    throw new Error(`@kitlangton/hex unavailable (${error instanceof Error ? error.message : String(error)})`);
+  }
+
+  const startedAtMs = Date.now();
+  const host = await Hex.create({ command: [hex, "service", "--embedded"] });
+  try {
+    const model = hexModel();
+    await host.client.models.prepare(model, {
+      onProgress(progress) {
+        if (progress.type === "downloading" && progress.downloadedBytes === 0) {
+          console.error(`[hex] downloading model ${model} (${progress.totalBytes} bytes)`);
+        }
+      },
+    });
+    const result = await host.client.transcribe({
+      audio: { data: new Uint8Array(readFileSync(audioPath)), contentType: "audio/wav" },
+      model,
+      language: setting("HEX_LANGUAGE"),
+      signal: AbortSignal.timeout(Number(setting("HEX_TIMEOUT_MS") || 300_000)),
+    });
+    logTiming("hex transcription", startedAtMs);
+    console.error(`[hex] model=${model} ms=${Date.now() - startedAtMs} duration=${result.durationMs}ms chars=${result.transcript.length}`);
+    return result.transcript ? [result.transcript] : [];
+  } finally {
+    await host.close();
+  }
 }
 
 /**
@@ -501,11 +634,15 @@ function transcribeViaCli(audioPath: string): string[] | undefined {
   return text ? [text] : [];
 }
 
-async function transcribe(audioPath: string, entry: HistoryEntry): Promise<string | undefined> {
+async function transcribe(audioPath: string, entry: HistoryEntry, language?: string): Promise<string | undefined> {
   const startedAtMs = Date.now();
-  const fromServer = await transcribeViaServer(audioPath);
-  entry.backend = fromServer ? "server" : "cli";
-  const segments = fromServer ?? transcribeViaCli(audioPath);
+  const fromHex = hexEnabled() ? await transcribeViaHex(audioPath).catch((error) => {
+    console.error(`[hex] ${error instanceof Error ? error.message : String(error)}; falling back to parakeet`);
+    return undefined;
+  }) : undefined;
+  const fromServer = fromHex ? undefined : await transcribeViaServer(audioPath);
+  entry.backend = fromHex ? "hex" : fromServer ? "server" : "cli";
+  const segments = fromHex ?? fromServer ?? transcribeViaCli(audioPath);
   entry.transcribeMs = Date.now() - startedAtMs;
   if (!segments) {
     notify(APP_TITLE, `Transcription failed; audio left at ${audioPath}`);

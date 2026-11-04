@@ -1,0 +1,5 @@
+{
+  "dependencies": {
+    "@kitlangton/hex": "^0.3.1"
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "dependencies": {
+        "@kitlangton/hex": "^0.3.1",
+      },
+    },
+  },
+  "packages": {
+    "@kitlangton/hex": ["@kitlangton/hex@0.3.1", "", { "peerDependencies": { "effect": ">=4.0.0-rc.112 <5.0.0" }, "optionalPeers": ["effect"] }, "sha512-jsj72A9Ipefn3MZZK1TuYpzUNB1kd7W9jBDKpk3qrTKmY1mR8kRvFfCll7MXFuExrLJ9rkNXzlrkrK4D+qAMxw=="],
+  }
+}
