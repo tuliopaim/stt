@@ -755,7 +755,9 @@ function previewText(text: string, maxLength = 1000): string {
 }
 
 function piModel(): string {
-  return setting("PI_MODEL") || "openai-codex/gpt-5.6-luna";
+  // Benchmark (pi-bench.ts, 2026-11): glm-5.3-flash ~2s vs luna ~4.5s, always
+  // faithful (incl. PT->EN). minimax/gpt-6-luna were faster-but-drifting.
+  return setting("PI_MODEL") || "opencode-go/glm-5.3-flash";
 }
 
 function cleanWithPi(raw: string): string {

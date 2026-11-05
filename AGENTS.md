@@ -33,6 +33,7 @@ Commit `toggle.ts`, `compare-models.ts`, `report.ts`, `package.json`,
 - New history column → update CREATE TABLE *and* the ALTER shim in `openHistory()`, plus any reader.
 - Language auto-detection (Portuguese) needs the low-level client; the model-bound transcriber always pins a language.
 - `parakeet_unified_en` is English-only and unpunctuated raw — expected, not a bug.
+- pi cleanup model benchmarked with `pi-bench.ts` / `pt-check.ts` (real history transcripts): `opencode-go/glm-5.3-flash` ~2s and faithful; minimax/gpt-6-luna faster-but-drifting; avoid.
 
 ## Conventions
 
