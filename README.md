@@ -1,17 +1,40 @@
 # STT: desktop speech-to-text toggle
 
 A hotkey-activated speech-to-text workflow for macOS and Linux. Press once to
-record, press again to stop, transcribe locally with parakeet.cpp, optionally
-clean the text with pi, then copy and paste it into the focused application.
+record, press again to stop, transcribe locally with Hex's embedded Parakeet
+model (parakeet.cpp as fallback), optionally clean the text with pi, then copy
+and paste it into the focused application.
 
 ## How it works
 
-1. The first invocation records a mono 16 kHz WAV file.
-2. The second invocation stops the recorder and sends the audio to a warm
-   `parakeet-server`.
-3. If the server is unavailable, the tool falls back to `parakeet-cli`.
-4. `--clean` sends the transcript through pi for light copy editing.
-5. The desktop adapter copies the result and simulates paste when supported.
+```text
+F9 -> skhd (or any hotkey launcher) -> bun toggle.ts
+
+press 1: start recording
+  ffmpeg records a mono 16 kHz WAV
+  state.json keeps the recorder pid and audio path
+  decision lock makes a double press harmless
+  menu-bar item shows recording and processing state
+
+press 2: stop and process
+  1. stop the recorder (SIGINT, escalating to SIGTERM and SIGKILL)
+  2. transcribe with the first backend that answers:
+       a. Hex helper: the Hex app binary spawned directly with
+          `service --embedded` (@kitlangton/hex SDK). Models are
+          prepared, downloaded, and verified by Hex; parakeet_v3 by
+          default: multilingual English/Portuguese with auto
+          detection, emits punctuation, keeps repeated words.
+       b. parakeet-server: warm local HTTP daemon, model resident
+       c. parakeet-cli: cold single-thread run
+     Output is the raw model text; nothing edits it unless --clean.
+  3. copy to the clipboard, then simulate paste into the focused app
+     (the two steps fail independently; the copy is kept either way)
+  4. append one row to history.db (SQLite): at, mode, outcome,
+     backend, model, and per-stage timings - recorded, stop,
+     transcribe, helper startup, inference, pi cleanup, delivery,
+     total wait - plus the raw and final text
+  5. the Vicinae "STT History" widget (vicinae/) reads the same db
+```
 
 On macOS, a menu-bar item shows recording and processing state. Linux runs
 without a status indicator.
@@ -23,6 +46,10 @@ without a status indicator.
   status indicator.
 - `runtime.ts` resolves configuration and executables, then runs child
   processes with a predictable locale and `PATH`.
+- `compare-models.ts` transcribes one recording through several Hex models
+  side by side for A/B comparisons.
+- `report.ts` aggregates history.db into a latency report
+  (`bun report.ts --days 7 --mode raw|clean`).
 - `vicinae/` is a Vicinae extension that shows past dictations and timings.
 
 ## Dependencies
@@ -30,8 +57,10 @@ without a status indicator.
 | Tool | Purpose |
 |------|---------|
 | Bun | Runs the TypeScript entry point |
-| `parakeet-cli` and optionally `parakeet-server` | Local transcription |
-| Parakeet gguf model | Model weights |
+| Hex app | Primary local transcription (`service --embedded` helper) |
+| `@kitlangton/hex` | TypeScript client for the Hex helper, installed via `bun install`. Requires Node >= 20 or a compatible runtime |
+| `parakeet-cli` / `parakeet-server` | Legacy fallback transcription |
+| Parakeet gguf model | Fallback model weights |
 | pi | Optional transcript cleanup |
 | `afrecord`, FFmpeg, or `arecord` | Audio recording |
 | Platform clipboard tools | Copy and automatic paste |
@@ -41,10 +70,23 @@ Linux clipboard tools:
 - Wayland: `wl-copy`; optionally `wtype` for automatic paste
 - X11: `xclip` or `xsel`; optionally `xdotool` for automatic paste
 
-## Parakeet setup
+## Hex setup
 
-Install `parakeet-cli` and `parakeet-server`, then place a model under
-`~/.local/share/parakeet-cpp/`:
+Install the Hex app; the first dictation downloads the model and starts
+immediately afterwards:
+
+```bash
+brew install --cask anomalyco/tap/hex
+```
+
+Model selection defaults to `parakeet_v3` (multilingual). Use
+`STT_HEX_MODEL=parakeet_unified_en` for the English-only curated model, or
+`STT_HEX_MODEL=whisper_large_v3_turbo` (among others) to experiment.
+
+## Parakeet fallback setup
+
+The parakeet.cpp backends are optional. Install `parakeet-cli` and
+`parakeet-server`, then place a model under `~/.local/share/parakeet-cpp/`:
 
 ```bash
 mkdir -p ~/.local/share/parakeet-cpp
@@ -62,9 +104,10 @@ The tool searches for these models in order:
 
 Use `STT_PARAKEET_MODEL` if the model lives elsewhere.
 
-## Warm server
+## Warm server (fallback only)
 
-Keeping Parakeet resident avoids loading the model for every dictation.
+Keeping Parakeet resident avoids loading the model for every dictation. Only
+relevant when the Hex helper is disabled (`STT_HEX=0`) or unavailable.
 
 On macOS:
 
@@ -100,10 +143,29 @@ Options:
 
 ## History
 
-Each dictation is appended to `history.jsonl` in the state directory: the
-text, the text before cleanup when pi changed it, the recording length, and
-how long each stage took. The file is readable only by you. Set
-`STT_HISTORY=0` to stop writing it.
+Each dictation is saved as a row in `history.db`, a SQLite database in the
+state directory: the text, the text before cleanup when pi changed it, the
+recording length, and how long each stage took. The database is readable only
+by you. Set `STT_HISTORY=0` to stop writing it. A `history.jsonl` from an older
+version is imported on the next dictation and renamed to
+`history.jsonl.imported`.
+
+Query it with any SQLite client. Times are stored in UTC:
+
+```bash
+sqlite3 ~/.local/state/macos-stt/history.db "
+  SELECT date(at, 'localtime') AS day, count(*) AS dictations,
+         backend, model,
+         sum(recorded_ms) / 1000 AS speech_s, avg(total_ms) AS avg_wait_ms
+  FROM dictations WHERE outcome IN ('pasted', 'copied')
+  GROUP BY day, backend ORDER BY day DESC"
+```
+
+For an aggregate latency report (including the pi-cleanup timing):
+
+```bash
+bun report.ts --days 7            # mode filter: --mode raw or --mode clean
+```
 
 To browse it in Vicinae:
 
@@ -139,6 +201,11 @@ export STT_AUTO_PASTE=0
 
 | Variable | Default | Description |
 |----------|---------|-------------|
+| `STT_HEX` | `1` | Set to `0` to skip the Hex backend |
+| `STT_HEX_BIN` | `/Applications/Hex.app/Contents/MacOS/hex` | Hex executable for `service --embedded` |
+| `STT_HEX_MODEL` | `parakeet_v3` | Hex model id |
+| `STT_HEX_LANGUAGE` | none | BCP-47 language hint; unset lets Parakeet auto-detect |
+| `STT_HEX_TIMEOUT_MS` | `300000` | Hex transcription timeout |
 | `STT_PARAKEET_BIN` | searched on `PATH` | `parakeet-cli` path |
 | `STT_PARAKEET_SERVER_BIN` | searched on `PATH` | `parakeet-server` path |
 | `STT_PARAKEET_MODEL` | auto-detected | Parakeet gguf model path |
@@ -148,7 +215,7 @@ export STT_AUTO_PASTE=0
 | `STT_SERVER_ARGS` | none | Extra `parakeet-server` arguments |
 | `STT_SERVER_TIMEOUT_MS` | `300000` | Server request timeout |
 | `STT_PI_BIN` | searched on `PATH` | pi path |
-| `STT_PI_MODEL` | `openai-codex/gpt-5.6-luna` | pi cleanup model |
+| `STT_PI_MODEL` | `opencode-go/glm-5.3-flash` | pi cleanup model |
 | `STT_PI_THINKING` | `off` | pi thinking level |
 | `STT_RAW` | `false` | Skip cleanup by default |
 | `STT_CLEAN` | `false` | Enable cleanup by default |
@@ -163,7 +230,7 @@ export STT_AUTO_PASTE=0
 | `STT_AUDIO_DIR` | state directory | Recording directory |
 | `STT_MAX_RECORDING_SECONDS` | `1800` | Recording limit |
 | `STT_KEEP_AUDIO` | `false` | Keep audio after successful delivery |
-| `STT_HISTORY` | `true` | Save transcripts and timings to `history.jsonl` |
+| `STT_HISTORY` | `true` | Save transcripts and timings to `history.db` |
 | `STT_PASTE_DELAY_MS` | `150` | Delay before automatic paste |
 
 Former `MACOS_STT_*` names remain accepted. `STT_*` takes precedence.
