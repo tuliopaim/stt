@@ -238,12 +238,12 @@ export default function Command() {
   async function remove(entry: Entry) {
     const confirmed = await confirmAlert({
       title: "Delete this dictation?",
-      message: "It is removed from history.jsonl. This cannot be undone.",
+      message: "It is removed from history.db. This cannot be undone.",
       primaryAction: { title: "Delete", style: Alert.ActionStyle.Destructive },
     });
     if (!confirmed) return;
     try {
-      removeEntry(path, entry.at);
+      removeEntry(path, entry.id);
     } catch (error) {
       await showToast({ style: Toast.Style.Failure, title: "Could not delete dictation", message: String(error) });
       return;
@@ -394,8 +394,8 @@ export default function Command() {
           >
             {dayEntries.map((entry) => (
               <List.Item
-                key={entry.at}
-                id={entry.at}
+                key={entry.id}
+                id={String(entry.id)}
                 title={succeeded(entry) ? preview(entry.text ?? "") || "(empty)" : OUTCOME[entry.outcome]}
                 icon={
                   !succeeded(entry)

@@ -1,9 +1,11 @@
-import { existsSync, readFileSync, writeFileSync } from "fs";
+import { existsSync } from "fs";
+import { DatabaseSync } from "node:sqlite";
 import { homedir } from "os";
 import { join } from "path";
 
 /** One dictation as written by toggle.ts. Durations are in ms. */
 export interface Entry {
+  id: number;
   at: string;
   mode: "raw" | "clean";
   outcome: "pasted" | "copied" | "no-speech" | "failed";
@@ -43,39 +45,40 @@ export function expandHome(path: string): string {
 }
 
 export function historyPath(stateDir: string): string {
-  return join(expandHome(stateDir), "history.jsonl");
+  return join(expandHome(stateDir), "history.db");
 }
 
-/** Newest first. Lines that fail to parse are skipped rather than failing the whole view. */
+function withHistory<T>(path: string, use: (db: DatabaseSync) => T): T {
+  const db = new DatabaseSync(path);
+  try {
+    db.exec("PRAGMA busy_timeout = 2000");
+    return use(db);
+  } finally {
+    db.close();
+  }
+}
+
+/** Columns are snake_case; empty ones are left out, as they were in the JSON. */
+function toEntry(row: Record<string, unknown>): Entry {
+  const entry: Record<string, unknown> = {};
+  for (const [column, value] of Object.entries(row)) {
+    if (value !== null) entry[column.replace(/_([a-z])/g, (_, letter: string) => letter.toUpperCase())] = value;
+  }
+  return entry as unknown as Entry;
+}
+
+/** Newest first. */
 export function loadHistory(path: string): Entry[] {
   if (!existsSync(path)) {
     return [];
   }
-  const entries: Entry[] = [];
-  for (const line of readFileSync(path, "utf8").split("\n")) {
-    if (!line.trim()) continue;
-    try {
-      const entry = JSON.parse(line) as Entry;
-      if (entry.at) entries.push(entry);
-    } catch {
-      // A partial line from an interrupted write.
-    }
-  }
-  return entries.reverse();
+  return withHistory(path, (db) =>
+    db.prepare("SELECT * FROM dictations ORDER BY at DESC, id DESC").all().map(toEntry),
+  );
 }
 
-export function removeEntry(path: string, at: string): void {
-  const kept = readFileSync(path, "utf8")
-    .split("\n")
-    .filter((line) => {
-      if (!line.trim()) return false;
-      try {
-        return (JSON.parse(line) as Entry).at !== at;
-      } catch {
-        return true;
-      }
-    });
-  writeFileSync(path, kept.map((line) => `${line}\n`).join(""), { mode: 0o600 });
+export function removeEntry(path: string, id: number): void {
+  withHistory(path, (db) => db.prepare("DELETE FROM dictations WHERE id = ?").run(id));
 }
 
 export function succeeded(entry: Entry): boolean {

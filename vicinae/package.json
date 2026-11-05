@@ -28,7 +28,7 @@
         {
           "name": "stateDir",
           "title": "State Directory",
-          "description": "Where toggle.ts writes history.jsonl",
+          "description": "Where toggle.ts writes history.db",
           "type": "textfield",
           "default": "~/.local/state/macos-stt",
           "required": true

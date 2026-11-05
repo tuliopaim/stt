@@ -60,6 +60,10 @@ unset MACOS_STT_COPY_CMD
 export STT_COPY_CMD="$TMP/bin/pbcopy"
 
 # --- toggle mode: press to start, press again to stop -----------------------
+# History written by earlier versions is imported on the next save.
+mkdir -p "$TMP/state/macos-stt"
+printf '%s\n' '{"at":"2026-01-01T00:00:00.000Z","mode":"raw","outcome":"pasted","text":"Old entry.","totalMs":900}' \
+  >"$TMP/state/macos-stt/history.jsonl"
 toggle >/dev/null 2>&1
 sleep 0.1
 output=$(toggle 2>&1 || true)
@@ -76,11 +80,21 @@ grep -qx 'First sentence. Second sentence.' "$TMP/pasted.txt" \
   || fail "unexpected transcript: $(cat "$TMP/pasted.txt")"
 
 # The dictation is saved to history with its timings.
-history="$TMP/state/macos-stt/history.jsonl"
-[ "$(wc -l <"$history")" -eq 1 ] || fail "expected one history entry"
-grep -q '"outcome":"pasted"' "$history" || fail "history entry is not marked pasted: $(cat "$history")"
-grep -q '"text":"First sentence. Second sentence."' "$history" || fail "history entry has no transcript"
-grep -q '"transcribeMs":[0-9]' "$history" || fail "history entry has no transcription time"
+history() {
+  bun -e 'import { Database } from "bun:sqlite";
+    const db = new Database(process.argv[1], { readonly: true });
+    for (const row of db.query(process.argv[2]).values()) console.log(row.join("|"));' \
+    "$TMP/state/macos-stt/history.db" "$1"
+}
+rows=$(history "SELECT at, outcome, text, total_ms FROM dictations ORDER BY id")
+[ "$(printf '%s\n' "$rows" | wc -l)" -eq 2 ] || fail "expected two history rows: $rows"
+printf '%s\n' "$rows" | head -1 | grep -qx '2026-01-01T00:00:00.000Z|pasted|Old entry.|900' \
+  || fail "legacy history was not imported: $rows"
+[ ! -f "$TMP/state/macos-stt/history.jsonl" ] || fail "legacy history.jsonl was not moved aside"
+history "SELECT outcome, text FROM dictations WHERE id = 2" | grep -qx 'pasted|First sentence. Second sentence.' \
+  || fail "history row has no pasted transcript: $rows"
+history "SELECT transcribe_ms FROM dictations WHERE id = 2" | grep -qx '[0-9][0-9]*' \
+  || fail "history row has no transcription time"
 
 # --- state is cleaned up after a stop ---------------------------------------
 [ ! -f "$TMP/state/macos-stt/state.json" ] || fail "stop left state behind"
