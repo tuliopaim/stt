@@ -22,6 +22,7 @@
         "dictation",
         "transcript",
         "parakeet",
+        "hex",
         "voice"
       ],
       "preferences": [
@@ -31,14 +32,6 @@
           "description": "Where toggle.ts writes history.db",
           "type": "textfield",
           "default": "~/.local/state/macos-stt",
-          "required": true
-        },
-        {
-          "name": "serverUrl",
-          "title": "Parakeet Server URL",
-          "description": "Checked to show whether the warm server is up",
-          "type": "textfield",
-          "default": "http://127.0.0.1:8911",
           "required": true
         },
         {

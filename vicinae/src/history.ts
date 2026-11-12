@@ -3,6 +3,9 @@ import { DatabaseSync } from "node:sqlite";
 import { homedir } from "os";
 import { join } from "path";
 
+/** Which transcription path produced the text. Hex is primary; the rest are fallbacks. */
+export type Backend = "hex" | "server" | "cli";
+
 /** One dictation as written by toggle.ts. Durations are in ms. */
 export interface Entry {
   id: number;
@@ -12,7 +15,13 @@ export interface Entry {
   recordedMs?: number;
   stopMs?: number;
   transcribeMs?: number;
-  backend?: "server" | "cli";
+  backend?: Backend;
+  /** Hex model id or Parakeet gguf name, when the backend reports one. */
+  model?: string;
+  /** Backend startup outside inference: Hex helper spawn + model prepare. */
+  startupMs?: number;
+  /** Recognition itself, excluding startup. */
+  inferMs?: number;
   cleanupMs?: number;
   cleanupModel?: string;
   deliverMs?: number;
@@ -28,7 +37,8 @@ export interface Stats {
   delivered: number;
   failed: number;
   cleaned: number;
-  cliFallbacks: number;
+  /** Dictations per backend, in descending count order. Empty when none ran. */
+  backends: { backend: Backend; count: number }[];
   words: number;
   speechMs: number;
   /** Median wait from pressing stop to the text arriving. */
@@ -72,9 +82,7 @@ export function loadHistory(path: string): Entry[] {
   if (!existsSync(path)) {
     return [];
   }
-  return withHistory(path, (db) =>
-    db.prepare("SELECT * FROM dictations ORDER BY at DESC, id DESC").all().map(toEntry),
-  );
+  return withHistory(path, (db) => db.prepare("SELECT * FROM dictations ORDER BY at DESC, id DESC").all().map(toEntry));
 }
 
 export function removeEntry(path: string, id: number): void {
@@ -116,13 +124,17 @@ export function stats(entries: Entry[]): Stats {
   const transcribed = ok.filter((entry) => entry.recordedMs && entry.transcribeMs);
   const transcribedSpeech = transcribed.reduce((sum, entry) => sum + (entry.recordedMs ?? 0), 0);
   const transcribeTime = transcribed.reduce((sum, entry) => sum + (entry.transcribeMs ?? 0), 0);
+  const backendCounts = new Map<Backend, number>();
+  for (const entry of entries) {
+    if (entry.backend) backendCounts.set(entry.backend, (backendCounts.get(entry.backend) ?? 0) + 1);
+  }
 
   return {
     count: entries.length,
     delivered: ok.length,
     failed: entries.length - ok.length,
     cleaned: ok.filter((entry) => entry.mode === "clean").length,
-    cliFallbacks: entries.filter((entry) => entry.backend === "cli").length,
+    backends: [...backendCounts].map(([backend, count]) => ({ backend, count })).sort((a, b) => b.count - a.count),
     words: ok.reduce((sum, entry) => sum + wordCount(entry.text), 0),
     speechMs: ok.reduce((sum, entry) => sum + (entry.recordedMs ?? 0), 0),
     waitMedian: percentile(defined(ok.map((entry) => entry.totalMs)), 0.5),

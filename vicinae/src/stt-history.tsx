@@ -11,7 +11,7 @@ import {
   Toast,
 } from "@vicinae/api";
 import { existsSync } from "fs";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import {
   chart,
   clock,
@@ -29,6 +29,7 @@ import {
   waitColor,
 } from "./format";
 import {
+  Backend,
   Entry,
   entryDate,
   groupByDate,
@@ -44,15 +45,19 @@ import {
 
 interface Preferences {
   stateDir: string;
-  serverUrl: string;
   typingWpm: string;
 }
 
 type Filter = "all" | "clean" | "raw" | "failed";
-type Server = "checking" | "up" | "down";
 
 const ACCENT = "#7dd3c0";
 const PAGE_SIZE = 100;
+
+const BACKEND: Record<Backend, { name: string; color: Color }> = {
+  hex: { name: "Hex", color: Color.Green },
+  server: { name: "Parakeet server", color: Color.Blue },
+  cli: { name: "Parakeet CLI", color: Color.Orange },
+};
 
 const OUTCOME: Record<Entry["outcome"], string> = {
   pasted: "Pasted",
@@ -75,16 +80,6 @@ function timeSaved(entries: Entry[], typingWpm: number): number {
   const typingMs = (ok.reduce((sum, entry) => sum + wordCount(entry.text), 0) / typingWpm) * 60_000;
   const dictatingMs = ok.reduce((sum, entry) => sum + (entry.recordedMs ?? 0) + (entry.totalMs ?? 0), 0);
   return typingMs - dictatingMs;
-}
-
-/** Any HTTP answer means the server is up; it 404s on `/`. */
-async function checkServer(url: string): Promise<Server> {
-  try {
-    await fetch(url, { signal: AbortSignal.timeout(1500) });
-    return "up";
-  } catch {
-    return "down";
-  }
 }
 
 function StatsDetail({
@@ -138,10 +133,10 @@ function StatsDetail({
             title="Cleaned with pi"
             text={`${count(summary.cleaned)} of ${count(summary.delivered)}`}
           />
-          {summary.cliFallbacks > 0 ? (
+          {summary.backends.length > 1 ? (
             <List.Item.Detail.Metadata.Label
-              title="CLI fallbacks"
-              text={`${count(summary.cliFallbacks)}, server was down`}
+              title="Transcription"
+              text={summary.backends.map(({ backend, count: n }) => `${BACKEND[backend].name} ${count(n)}`).join(" · ")}
             />
           ) : null}
           {summary.failed > 0 ? (
@@ -154,9 +149,11 @@ function StatsDetail({
 }
 
 function EntryDetail({ entry }: { entry: Entry }) {
+  const backend = entry.backend ? BACKEND[entry.backend] : undefined;
   const stages: [string, number | undefined][] = [
     ["Stop", entry.stopMs],
-    [`Transcribe${entry.backend === "cli" ? " (CLI)" : ""}`, entry.transcribeMs],
+    ["Model load", entry.startupMs],
+    ["Transcribe", entry.startupMs !== undefined ? entry.inferMs : entry.transcribeMs],
     ["Cleanup", entry.cleanupMs],
     ["Paste", entry.deliverMs],
   ];
@@ -187,7 +184,9 @@ function EntryDetail({ entry }: { entry: Entry }) {
               text={entry.mode === "clean" ? "Cleaned" : "Raw"}
               color={entry.mode === "clean" ? Color.Purple : Color.SecondaryText}
             />
+            {backend ? <List.Item.Detail.Metadata.TagList.Item text={backend.name} color={backend.color} /> : null}
           </List.Item.Detail.Metadata.TagList>
+          {entry.model ? <List.Item.Detail.Metadata.Label title="Model" text={entry.model} /> : null}
           <List.Item.Detail.Metadata.Separator />
           {entry.recordedMs !== undefined ? (
             <List.Item.Detail.Metadata.Label title="Recording" text={clock(entry.recordedMs)} />
@@ -211,6 +210,31 @@ function EntryDetail({ entry }: { entry: Entry }) {
   );
 }
 
+/** Hex spawns `hex service --embedded` per dictation and exits, so there is no
+ * resident server to probe. Status comes from the backend history recorded. */
+function BackendDetail({ latest, fallbacks }: { latest?: Entry; fallbacks: number }) {
+  if (!latest?.backend) {
+    return (
+      <List.Item.Detail
+        markdown={"# Unknown\n\nNo dictation in history records a backend yet. Dictate once to fill this in."}
+      />
+    );
+  }
+  const info = BACKEND[latest.backend];
+  const model = latest.model ? `\`${latest.model}\`` : "its default model";
+  const body =
+    latest.backend === "hex"
+      ? `Latest dictation used ${model} through \`hex service --embedded\`. Hex starts its helper, prepares the model, transcribes, then exits, so nothing stays resident between dictations.`
+      : latest.backend === "server"
+        ? `Latest dictation used ${model} from the warm Parakeet server. That is the fallback path, so Hex was disabled or unavailable.`
+        : `Latest dictation loaded ${model} from scratch through \`parakeet-cli\`, the last fallback. Hex and the warm server both failed to answer.`;
+  const note =
+    fallbacks > 0 && latest.backend === "hex"
+      ? `\n\n${plural(fallbacks, "dictation")} in the last 7 days fell back to Parakeet.`
+      : "";
+  return <List.Item.Detail markdown={`# ${info.name}\n\n${body}${note}`} />;
+}
+
 export default function Command() {
   const preferences = getPreferenceValues<Preferences>();
   const typingWpm = Number(preferences.typingWpm) > 0 ? Number(preferences.typingWpm) : 40;
@@ -220,15 +244,9 @@ export default function Command() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [limit, setLimit] = useState(PAGE_SIZE);
-  const [server, setServer] = useState<Server>("checking");
 
   const entries = useMemo(() => loadHistory(path), [path, reloads]);
   const shown = useMemo(() => entries.filter((entry) => matches(entry, filter, query)), [entries, filter, query]);
-
-  useEffect(() => {
-    setServer("checking");
-    checkServer(preferences.serverUrl).then(setServer);
-  }, [preferences.serverUrl, reloads]);
 
   const reload = () => setReloads((value) => value + 1);
   const refresh = (
@@ -284,12 +302,16 @@ export default function Command() {
     </ActionPanel>
   );
 
-  const serverAccessory: List.Item.Accessory =
-    server === "up"
-      ? { tag: { value: "Warm", color: Color.Green }, tooltip: preferences.serverUrl }
-      : server === "down"
-        ? { tag: { value: "Down", color: Color.Red }, tooltip: "Dictation falls back to the slower CLI" }
-        : { text: { value: "Checking…", color: Color.SecondaryText } };
+  const latestBackend = entries.find((entry) => entry.backend);
+  const backendAccessory: List.Item.Accessory = latestBackend?.backend
+    ? {
+        tag: { value: BACKEND[latestBackend.backend].name, color: BACKEND[latestBackend.backend].color },
+        tooltip: latestBackend.model,
+      }
+    : { text: { value: "Unknown", color: Color.SecondaryText } };
+  const weekFallbacks = weekStats.backends
+    .filter(({ backend }) => backend !== "hex")
+    .reduce((sum, { count: n }) => sum + n, 0);
 
   return (
     <List
@@ -301,7 +323,6 @@ export default function Command() {
         setLimit(PAGE_SIZE);
       }}
       isShowingDetail={entries.length > 0}
-      isLoading={server === "checking"}
       pagination={{ hasMore: shown.length > limit, onLoadMore: () => setLimit((value) => value + PAGE_SIZE) }}
       searchBarAccessory={
         <List.Dropdown
@@ -367,18 +388,10 @@ export default function Command() {
             actions={overviewActions}
           />
           <List.Item
-            title="Parakeet server"
-            icon={{ source: Icon.Heartbeat, tintColor: ACCENT }}
-            accessories={[serverAccessory]}
-            detail={
-              <List.Item.Detail
-                markdown={
-                  server === "down"
-                    ? `# Down\n\nNothing answered at \`${preferences.serverUrl}\`. Dictation still works, but each one reloads the model through \`parakeet-cli\`.\n\nRun \`install.sh\` (macOS) or \`install-linux.sh\` to keep the server running.`
-                    : `# ${server === "up" ? "Warm" : "Checking…"}\n\nThe model stays loaded at \`${preferences.serverUrl}\`, so transcription starts right away.`
-                }
-              />
-            }
+            title="Transcription"
+            icon={{ source: Icon.Waveform, tintColor: ACCENT }}
+            accessories={[backendAccessory]}
+            detail={<BackendDetail latest={latestBackend} fallbacks={weekFallbacks} />}
             actions={overviewActions}
           />
         </List.Section>

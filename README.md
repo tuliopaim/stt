@@ -177,9 +177,9 @@ npm run build
 
 Then run **STT History**. It lists dictations by day, with the wait after
 pressing stop on each one, and an overview of today, the last 7 days, and all
-time: words, speech time, median and p90 waits, transcription speed, and
-whether the warm server is up. `Enter` copies a dictation, `Cmd+Enter` pastes
-it, and `Ctrl+X` deletes it from history.
+time: words, speech time, median and p90 waits, transcription speed, and which
+backend (Hex or a Parakeet fallback) last transcribed. `Enter` copies a
+dictation, `Cmd+Enter` pastes it, and `Ctrl+X` deletes it from history.
 
 ## Linux recording
 
