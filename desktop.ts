@@ -60,7 +60,9 @@ export class DesktopIntegration {
       const swift = findExecutable([setting("SWIFT_BIN"), "swift", "/usr/bin/swift"]);
       if (!swift) return;
 
-      const child = spawn(swift, [script, this.stateFile, this.lockDir], {
+      // The menu runs toggle.ts with this Bun binary to finish or discard.
+      const toggle = join(import.meta.dir, "toggle.ts");
+      const child = spawn(swift, [script, this.stateFile, this.lockDir, process.execPath, toggle], {
         detached: true,
         stdio: ["ignore", "ignore", "ignore"],
         env: CHILD_ENV,

@@ -36,8 +36,10 @@ press 2: stop and process
   5. the Vicinae "STT History" widget (vicinae/) reads the same db
 ```
 
-On macOS, a menu-bar item shows recording and processing state. Linux runs
-without a status indicator.
+On macOS, a menu-bar item shows recording and processing state with the
+elapsed time (`● 0:42`, `⏳ 3s`). Left-click it while recording for a menu:
+Finish, Finish with AI cleanup, or Discard recording. Right-click finishes
+straight away. Linux runs without a status indicator.
 
 ## Code layout
 

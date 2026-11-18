@@ -70,7 +70,7 @@ const desktop = new DesktopIntegration(stateFile, lockDir, statusPidFile);
 
 function usage(): string {
   return `Usage: toggle.ts [--help] [--raw] [--clean] [--portuguese]
-                   [--cancel] [--correct-stdin] [--serve]
+                   [--stop] [--cancel] [--correct-stdin] [--serve]
 
 Toggle speech-to-text recording. The first invocation starts recording; the next
 stops, transcribes, optionally cleans with pi, copies, and pastes the result.
@@ -80,6 +80,7 @@ Options:
   --raw              Skip AI cleanup.
   --clean            Clean the English transcript with pi.
   --portuguese       Skip cleanup; Parakeet auto-detects Portuguese.
+  --stop             Stop and transcribe an active recording; never start one.
   --cancel           Cancel an active recording, delete its partial audio, and
                      do not transcribe or paste it.
   --correct-stdin    Read transcript text from stdin, clean it with pi if
@@ -887,6 +888,8 @@ async function main(): Promise<void> {
   const portuguese = args.includes("--portuguese");
   const clean = args.includes("--clean") || /^(1|true|yes)$/i.test(setting("CLEAN") || "");
   const raw = explicitRaw || portuguese || !clean || /^(1|true|yes)$/i.test(setting("RAW") || "");
+  // The menu-bar item finishes with --stop, so a stale click cannot start a recording.
+  const stopOnly = args.includes("--stop");
   if (args.includes("--serve")) {
     serve();
     return;
@@ -915,6 +918,10 @@ async function main(): Promise<void> {
     }
 
     if (!recording) {
+      if (stopOnly) {
+        console.error("No active recording to stop.");
+        return undefined;
+      }
       if (processing()) {
         notify(APP_TITLE, "Already processing a recording; please wait.");
         console.error(`Lock exists: ${lockDir}`);
