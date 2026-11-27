@@ -27,6 +27,8 @@ type Row = {
   startup_ms: number | null;
   infer_ms: number | null;
   cleanup_ms: number | null;
+  cleanup_model: string | null;
+  deliver_ms: number | null;
   total_ms: number | null;
   characters: number | null;
 };
@@ -77,7 +79,7 @@ async function main(): Promise<void> {
     const rows = ro
       .query<Row, []>(
         `SELECT at, mode, backend, model, outcome, recorded_ms, transcribe_ms,
-                startup_ms, infer_ms, cleanup_ms, total_ms,
+                startup_ms, infer_ms, cleanup_ms, cleanup_model, deliver_ms, total_ms,
                 length(COALESCE(text, '')) AS characters
          FROM dictations
          WHERE outcome IN ('pasted', 'copied')
@@ -91,10 +93,11 @@ async function main(): Promise<void> {
       return;
     }
 
-    // One group per distinct path so raw/clean across backends stays legible.
+    // One group per distinct path so raw/clean across backends and cleanup models stays legible.
     const groups = new Map<string, Row[]>();
     for (const row of rows) {
-      const key = `${row.mode}` + (row.backend ? `/${row.backend}` : "") + (row.model ? ` (${row.model})` : "");
+      const cleanSuffix = row.mode === "clean" && row.cleanup_model ? ` · ${row.cleanup_model}` : "";
+      const key = `${row.mode}` + (row.backend ? `/${row.backend}` : "") + (row.model ? ` (${row.model})` : "") + cleanSuffix;
       const bucket = groups.get(key) ?? [];
       bucket.push(row);
       groups.set(key, bucket);
@@ -103,14 +106,14 @@ async function main(): Promise<void> {
     const mode = modeFlag === "both" ? "raw+clean" : modeFlag;
     console.log(`\nSuccessful dictations, last ${days} day(s), mode=${mode}: ${rows.length}\n`);
     console.log(
-      pad("group", 28) + pad("n", 4) + pad("chars", 6) + pad("rec", 7) + pad("tr-off", 7) + pad("start", 7) + pad("infer", 7) + pad("clean", 7) + pad("total", 7) + "p50/p95"
+      pad("group", 52) + pad("n", 4) + pad("chars", 6) + pad("rec", 7) + pad("tr-off", 7) + pad("start", 7) + pad("infer", 7) + pad("clean", 7) + pad("dlvr", 6) + pad("total", 7) + "p50/p95"
     );
     for (const [key, bucket] of groups) {
       const transcribes = bucket.map((r) => r.transcribe_ms ?? NaN);
       const totals = bucket.map((r) => r.total_ms ?? NaN);
       const chars = Math.round(Math.max(...bucket.map((r) => r.characters ?? 0)));
       console.log(
-        pad(key, 28) +
+        pad(key, 52) +
           pad(String(bucket.length), 4) +
           pad(String(chars), 6) +
           pad(median(bucket.map((r) => r.recorded_ms ?? NaN))?.toFixed(0) ?? "–", 7) +
@@ -118,12 +121,13 @@ async function main(): Promise<void> {
           pad(median(bucket.map((r) => r.startup_ms ?? NaN))?.toFixed(0) ?? "–", 7) +
           pad(median(bucket.map((r) => r.infer_ms ?? NaN))?.toFixed(0) ?? "–", 7) +
           pad(median(bucket.map((r) => r.cleanup_ms ?? NaN))?.toFixed(0) ?? "–", 7) +
+          pad(median(bucket.map((r) => r.deliver_ms ?? NaN))?.toFixed(0) ?? "–", 6) +
           pad(median(totals)?.toFixed(0) ?? "–", 7) +
-          `${ms(percentile(transcribes, 50))} / ${ms(percentile(transcribes, 95))}`
+          `${ms(percentile(totals, 50))} / ${ms(percentile(totals, 95))}`
       );
     }
     console.log("\n(tr-off = transcribe_ms total, start = helper spawn + model prepare,");
-    console.log(" infer = inference only, clean = pi cleanup, total = press-to-paste wait)\n");
+    console.log(" infer = inference only, clean = AI cleanup, dlvr = copy + paste, total = press-to-paste wait)\n");
 
     const failed = ro
       .query(`SELECT count(*) AS n FROM dictations WHERE outcome NOT IN ('pasted', 'copied') AND at >= datetime('now', ?)`)

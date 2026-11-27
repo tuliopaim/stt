@@ -1,6 +1,6 @@
 import { spawn } from "child_process";
-import { readFileSync, writeFileSync } from "fs";
-import { join } from "path";
+import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "fs";
+import { dirname, join } from "path";
 import { CHILD_ENV, existingFile, findExecutable, run, setting, splitArgs } from "./runtime";
 
 type Command = {
@@ -97,13 +97,24 @@ export class DesktopIntegration {
       return { copied: true, pasted: false, pasteAttempted: false };
     }
 
-    const paste = this.pasteCommand();
+    const nativePaste = this.nativePasteEnabled() ? this.ensureNativePasteBin() : undefined;
+    const paste = nativePaste ? { bin: nativePaste, args: [] as string[] } : this.pasteCommand();
     if (!paste) return { copied: true, pasted: false, pasteAttempted: false };
 
-    const delay = Number(setting("PASTE_DELAY_MS") || 150);
-    await this.sleep(Number.isFinite(delay) ? Math.max(0, delay) : 150);
+    const defaultDelay = nativePaste ? 30 : 150;
+    const rawDelay = setting("PASTE_DELAY_MS");
+    const delay = rawDelay !== undefined ? Number(rawDelay) : defaultDelay;
+    await this.sleep(Number.isFinite(delay) ? Math.max(0, delay) : defaultDelay);
     const pasteStartedAt = Date.now();
-    const pasteResult = run(paste.bin, paste.args, paste.input, 10_000);
+    let pasteResult = run(paste.bin, paste.args, paste.input, 10_000);
+    // If native CGEvent paste fails (e.g. Accessibility permission), fall back to osascript.
+    if (nativePaste && pasteResult.status !== 0) {
+      const fallback = this.pasteCommand();
+      if (fallback) {
+        console.error(`[paste] native helper exited ${pasteResult.status}; falling back to osascript`);
+        pasteResult = run(fallback.bin, fallback.args, fallback.input, 10_000);
+      }
+    }
     this.logTiming("paste", pasteStartedAt);
     if (pasteResult.status !== 0) {
       return {
@@ -114,6 +125,69 @@ export class DesktopIntegration {
       };
     }
     return { copied: true, pasted: true, pasteAttempted: true };
+  }
+
+  /** Compile paste.swift into stateDir in the background while recording. */
+  precompilePasteHelper(): void {
+    if (!this.nativePasteEnabled()) return;
+    if (this.isNativePasteFresh()) return;
+    const src = join(import.meta.dir, "paste.swift");
+    const swiftc = findExecutable([setting("SWIFTC_BIN"), "swiftc", "/usr/bin/swiftc"]);
+    const shell = findExecutable(["sh", "/bin/sh"]);
+    if (!swiftc || !shell || !existingFile(src)) return;
+    const bin = this.nativePasteBinPath();
+    const tmp = `${bin}.tmp.${process.pid}`;
+    mkdirSync(dirname(bin), { recursive: true });
+    // Let the detached shell perform the atomic rename so it still happens
+    // after toggle.ts exits on recording start.
+    const child = spawn(
+      shell,
+      ["-c", '"$1" -O -o "$2" "$3" && mv -f "$2" "$4" || rm -f "$2"', "_", swiftc, tmp, src, bin],
+      {
+        detached: true,
+        stdio: "ignore",
+        env: CHILD_ENV,
+      },
+    );
+    child.unref();
+  }
+
+  private nativePasteEnabled(): boolean {
+    if (process.platform !== "darwin") return false;
+    if (setting("PASTE_CMD")) return false;
+    return !/^(0|false|no)$/i.test(setting("NATIVE_PASTE") || "1");
+  }
+
+  private nativePasteBinPath(): string {
+    return join(dirname(this.stateFile), "stt-paste");
+  }
+
+  private isNativePasteFresh(): boolean {
+    const bin = this.nativePasteBinPath();
+    const src = join(import.meta.dir, "paste.swift");
+    if (!existingFile(bin) || !existingFile(src)) return false;
+    try {
+      return statSync(bin).mtimeMs >= statSync(src).mtimeMs;
+    } catch {
+      return false;
+    }
+  }
+
+  private ensureNativePasteBin(): string | undefined {
+    const bin = this.nativePasteBinPath();
+    if (this.isNativePasteFresh()) return bin;
+    const src = join(import.meta.dir, "paste.swift");
+    const swiftc = findExecutable([setting("SWIFTC_BIN"), "swiftc", "/usr/bin/swiftc"]);
+    if (!swiftc || !existingFile(src)) return undefined;
+    mkdirSync(dirname(bin), { recursive: true });
+    const tmp = `${bin}.tmp.${process.pid}`;
+    const compiled = run(swiftc, ["-O", "-o", tmp, src], undefined, 30_000);
+    if (compiled.status !== 0 || !existsSync(tmp)) {
+      console.error(`[paste] swiftc failed (${compiled.status}): ${compiled.stderr.trim()}`);
+      return undefined;
+    }
+    renameSync(tmp, bin);
+    return bin;
   }
 
   private recorderCommand(audioPath: string, maxSeconds: number): Command | undefined {

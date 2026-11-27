@@ -33,7 +33,9 @@ export STT_PARAKEET_MODEL="$TMP/model"
 export STT_TEST_ARGS="$TMP/parakeet-args"
 export STT_TEST_RECORDER_PIDS="$TMP/recorder-pids"
 export STT_STATUS_SCRIPT=/nonexistent
-# Never reach for a real parakeet-server during tests.
+# Never reach for a real Hex, daemon, or parakeet-server during stubbed tests.
+export STT_HEX=0
+export STT_DAEMON=0
 export STT_USE_SERVER=0
 
 # Stub the clipboard and paste so tests cannot type into the focused window.
@@ -156,5 +158,35 @@ printf '%s\n' "$output" | grep -q "$expected" \
   || fail "did not select the platform default input: $output"
 toggle --cancel >/dev/null 2>&1 || true
 unset STT_AFRECORD_BIN
+
+# --- direct HTTP cleanup works without spawning pi ---------------------------
+cat >"$TMP/mock-llm.ts" <<'EOF'
+const server = Bun.serve({
+  port: 0,
+  async fetch(req) {
+    const body = (await req.json()) as { model?: string; messages?: Array<{ content: string }> };
+    const userMsg = body.messages?.at(-1)?.content ?? "";
+    const match = userMsg.match(/<transcript>\n([\s\S]*?)\n<\/transcript>/);
+    const cleaned = (match?.[1] ?? "").replace(/\buh\s+/gi, "").trim();
+    return Response.json({ choices: [{ message: { content: cleaned } }] });
+  },
+});
+console.log(server.port);
+setTimeout(() => { server.stop(true); process.exit(0); }, 10000);
+EOF
+bun "$TMP/mock-llm.ts" >"$TMP/mock-port" &
+MOCK_PID=$!
+i=0
+while [ ! -s "$TMP/mock-port" ] && [ "$i" -lt 40 ]; do sleep 0.05; i=$((i + 1)); done
+MOCK_PORT=$(cat "$TMP/mock-port")
+STT_CLEANUP_BACKEND=http \
+STT_CLEANUP_URL="http://127.0.0.1:$MOCK_PORT" \
+STT_CLEANUP_API_KEY="test-key" \
+STT_CLEANUP_MODEL="mock-flash" \
+STT_PI_BIN=/nonexistent \
+  printf 'Hello uh world.' | toggle --correct-stdin --clean >/dev/null 2>&1
+kill "$MOCK_PID" 2>/dev/null || true
+grep -qx 'Hello world.' "$TMP/pasted.txt" \
+  || fail "HTTP cleanup did not produce expected transcript: $(cat "$TMP/pasted.txt")"
 
 printf 'ok — stop recorder: %sms\n' "$elapsed"
