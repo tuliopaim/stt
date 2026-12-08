@@ -58,7 +58,7 @@ function resolveHexBin(): string | undefined {
 }
 
 function defaultHexModel(): string {
-  return setting("HEX_MODEL") || "parakeet_v3";
+  return setting("HEX_MODEL") || "cohere_transcribe_2_nano";
 }
 
 function isPidAlive(pid: number): boolean {

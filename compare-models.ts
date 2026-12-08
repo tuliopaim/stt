@@ -7,7 +7,8 @@ import { HOME, setting } from "./runtime";
  * Dictation A/B: transcribe one recording with several Hex models side by side.
  *
  * Usage: bun compare-models.ts [recording.wav] [models...]
- * Default models: the production default (parakeet_v3) plus parakeet_unified_en.
+ * Default models: the production default (cohere_transcribe_2_nano) plus
+ * parakeet_v3 and parakeet_unified_en.
  *
  * Recordings to compare live in the state dir; recordings are also kept there
  * when STT_KEEP_AUDIO is enabled on the hotkey context (launchctl setenv).
@@ -15,7 +16,7 @@ import { HOME, setting } from "./runtime";
 
 const HEX = "/Applications/Hex.app/Contents/MacOS/hex";
 const STATE_DIR = join(HOME, ".local/state/macos-stt");
-const DEFAULT_MODELS = ["parakeet_v3", "parakeet_unified_en"];
+const DEFAULT_MODELS = ["parakeet_v3", "parakeet_unified_en", "cohere_transcribe_2_nano"];
 
 function newestRecording(): string | undefined {
   try {
@@ -34,7 +35,7 @@ function newestRecording(): string | undefined {
 
 /** This toggle's model default, so comparisons cover what production uses. */
 function productionModel(): string {
-  return setting("HEX_MODEL") || "parakeet_v3";
+  return setting("HEX_MODEL") || "cohere_transcribe_2_nano";
 }
 
 async function transcribeWith(Hex: typeof import("@kitlangton/hex"), model: string, wav: Uint8Array): Promise<{ ms: number; transcript: string } | { error: string }> {

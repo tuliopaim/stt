@@ -95,8 +95,9 @@ Environment:
   STT_DAEMON_IDLE_SECONDS  Seconds before the idle daemon exits (default: 1800).
   STT_HEX              Set to 0 to skip the Hex backend.
   STT_HEX_BIN          Hex executable; otherwise /Applications/Hex.app/Contents/MacOS/hex.
-  STT_HEX_MODEL        Hex model id (default: parakeet_v3, multilingual).
-                       Use parakeet_unified_en for English-only dictation.
+  STT_HEX_MODEL        Hex model id (default: cohere_transcribe_2_nano, multilingual).
+                       Use parakeet_v3 for the previous default, or
+                       parakeet_unified_en for English-only dictation.
   STT_HEX_LANGUAGE     BCP-47 language hint for Hex; empty lets Parakeet detect it.
   STT_HEX_TIMEOUT_MS   Hex transcription timeout (default: 300000).
   STT_CLEANUP_BACKEND  Cleanup backend: auto (default, HTTP then pi), http, or pi.
@@ -548,10 +549,10 @@ function resolveHexBin(): string | undefined {
   ]);
 }
 
-/** Hex model id. Defaults to parakeet_v3: the same multilingual TDT model this
- * tool used through parakeet.cpp, so Portuguese auto-detects without cleanup. */
+/** Hex model id. Defaults to Cohere Transcribe 2 Nano (Hex 3.7+): multilingual
+ * with auto-detection, faster than parakeet_v3 in local benchmarks. */
 function hexModel(): string {
-  return setting("HEX_MODEL") || "parakeet_v3";
+  return setting("HEX_MODEL") || "cohere_transcribe_2_nano";
 }
 
 /**
