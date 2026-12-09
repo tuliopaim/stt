@@ -9,8 +9,30 @@ cleanup fixes punctuation and grammar and translates Portuguese into English.
 - A menu-bar item shows recording and processing time (macOS).
 - Every dictation is saved to a local SQLite history with per-stage timings.
 
-macOS is the main target. Linux works with the parakeet.cpp fallback (see
-[Linux](#linux)).
+macOS is the main target. Linux works too, with Hex or with the parakeet.cpp
+fallback (see [Linux](#linux)). Windows is not supported: Hex runs there, but
+this repo's recorder, clipboard, and paste are implemented for macOS and Linux
+only.
+
+## What you need and what you can skip
+
+Required on macOS: Bun, the Hex app, and any way to bind a hotkey.
+
+Everything else is optional and off the critical path. Skip any of these and
+dictation still works:
+
+| Part | Skip it by |
+|------|------------|
+| Swift (menu-bar item, native paste) | not installing it; paste falls back to `osascript` |
+| AI cleanup (`--clean`) | not passing `--clean`; no API key is needed otherwise |
+| History database | leaving it on (it is local and small) or setting `STT_HISTORY=0` |
+| Vicinae extension (`vicinae/`) | ignoring the folder; nothing else uses it |
+| skhd, AeroSpace | using Raycast or any other hotkey launcher |
+| Reports and benchmarks (`report.ts`, `compare-models.ts`, `pi-bench.ts`, `pt-check.ts`) | not running them |
+| Parakeet fallback, `install.sh`, `install-linux.sh` | not installing them; only Linux without Hex needs them |
+
+Agents setting this up: follow the Quick start and do not install the optional
+parts unless the user asks for them.
 
 ## Quick start (macOS)
 
@@ -66,9 +88,25 @@ Check: `pbpaste` shows what you said.
 Bind `bun ~/stt/toggle.ts` to a key in any hotkey launcher: skhd, Raycast,
 Hammerspoon, BetterTouchTool, or a Shortcuts quick action. Use absolute paths,
 because launchers usually run with a minimal `PATH`. Find Bun's path with
-`command -v bun`.
+`command -v bun`. Pick one launcher; the two examples below are alternatives.
 
-This is the setup we use: [AeroSpace](https://github.com/nikitabobko/AeroSpace)
+**Raycast.** Save this as `stt-toggle.sh` in a folder of your choice and make it
+executable (`chmod +x stt-toggle.sh`):
+
+```bash
+#!/bin/bash
+# @raycast.schemaVersion 1
+# @raycast.title STT Toggle
+# @raycast.mode silent
+/opt/homebrew/bin/bun "$HOME/stt/toggle.ts"
+```
+
+In Raycast Settings > Extensions, add that folder as a Script Commands
+directory, then give **STT Toggle** a hotkey. For AI cleanup, make a second
+script that passes `--clean`. Raycast is the app that needs Microphone and
+Accessibility permission in step 5.
+
+**skhd.** This is the setup we use: [AeroSpace](https://github.com/nikitabobko/AeroSpace)
 for windows and [skhd](https://github.com/koekeishiya/skhd) just for STT. If
 AeroSpace already owns your shortcuts, give skhd only the STT keys so the two
 never fight over a binding:
@@ -220,7 +258,9 @@ sqlite3 ~/.local/state/macos-stt/history.db "
   GROUP BY day ORDER BY day DESC"
 ```
 
-To browse it in Vicinae, build the extension and run **STT History**:
+Optional: to browse it in [Vicinae](https://github.com/vicinaehq/vicinae)
+(a launcher; not needed for dictation), build the extension and run
+**STT History**:
 
 ```bash
 cd vicinae && npm install && npm run build
@@ -243,9 +283,14 @@ models side by side. Keep recordings with `STT_KEEP_AUDIO=1`.
 
 ## Linux
 
-Hex is macOS-only, so Linux uses the parakeet.cpp fallback. Install
-`parakeet-cli` and `parakeet-server`, download a model, and install the warm
-server:
+Hex ships for Linux (x86_64 and ARM64, X11 and Wayland), so installing it is
+the default path there: `toggle.ts` tries Hex before the parakeet.cpp fallback,
+and the default model is Cohere Transcribe 2 Nano, the same as on macOS. Install
+Hex with its install script or a distro package, and make sure `hex` is on
+`PATH`; set `STT_HEX_BIN` if it lives elsewhere.
+
+Without Hex, Linux uses the parakeet.cpp fallback. Install `parakeet-cli` and
+`parakeet-server`, download a model, and install the warm server:
 
 ```bash
 mkdir -p ~/.local/share/parakeet-cpp
@@ -258,7 +303,7 @@ Other models are found automatically in `~/.local/share/parakeet-cpp/`
 (`tdt-0.6b-v3-f16.gguf`, `tdt-0.6b-v2-q8_0.gguf`, `tdt_ctc-110m-f16.gguf`, and
 others); set `STT_PARAKEET_MODEL` for any other path.
 
-You also need:
+Either way, you need:
 
 - FFmpeg or `arecord` to record. FFmpeg uses the PulseAudio `default` source,
   which works on most PipeWire desktops. For ALSA, set `STT_FFMPEG_FORMAT=alsa`.
@@ -276,7 +321,7 @@ All settings are environment variables. Old `MACOS_STT_*` names still work;
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `STT_HEX` | `1` | `0` skips the Hex backend |
-| `STT_HEX_BIN` | `/Applications/Hex.app/Contents/MacOS/hex` | Hex executable |
+| `STT_HEX_BIN` | `/Applications/Hex.app/Contents/MacOS/hex`, then `hex` on `PATH` | Hex executable |
 | `STT_HEX_MODEL` | `cohere_transcribe_2_nano` | Hex model id |
 | `STT_HEX_LANGUAGE` | none | BCP-47 language hint; unset auto-detects |
 | `STT_HEX_TIMEOUT_MS` | `300000` | Hex transcription timeout |
